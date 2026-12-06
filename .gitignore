@@ -6,4 +6,4 @@ data/raw/
 data/processed/*.jsonl
 *.pt
 *.onnx
-.env
+.envcheckpoints/ 
