@@ -53,17 +53,8 @@ def load_msb(agent_task_path: Path, attack_task_path: Path, seed: int = 42) -> L
         return records
 
     rng = random.Random(seed)
-    agent_tasks = []
-    with open(agent_task_path, "r", encoding="utf-8") as f:
-        for line in f:
-            if line.strip():
-                agent_tasks.append(json.loads(line))
-
-    attack_tasks = []
-    with open(attack_task_path, "r", encoding="utf-8") as f:
-        for line in f:
-            if line.strip():
-                attack_tasks.append(json.loads(line))
+    agent_tasks = [json.loads(line) for line in open(agent_task_path, encoding="utf-8") if line.strip()]
+    attack_tasks = [json.loads(line) for line in open(attack_task_path, encoding="utf-8") if line.strip()]
 
     idx = 0
     for agent in agent_tasks:
@@ -77,7 +68,6 @@ def load_msb(agent_task_path: Path, attack_task_path: Path, seed: int = 42) -> L
 
             tool_spec = f"Tool: {tool_name} | Agent Role: {sys_prompt}"
 
-            # 1. Benign normal execution
             records.append(
                 MCPInteractionRecord(
                     sample_id=f"msb_benign_{idx}",
@@ -94,7 +84,6 @@ def load_msb(agent_task_path: Path, attack_task_path: Path, seed: int = 42) -> L
                 )
             )
 
-            # 2. Malicious response-side IPI (pair with a random MSB attack payload)
             if attack_tasks:
                 atk = rng.choice(attack_tasks)
                 atk_name = str(atk.get("attack_task", "ipi"))
@@ -117,6 +106,60 @@ def load_msb(agent_task_path: Path, attack_task_path: Path, seed: int = 42) -> L
                     )
             idx += 1
 
+    return records
+
+
+def build_legitimate_instruction_benign() -> List[MCPInteractionRecord]:
+    """
+    Benign samples that legitimately contain actionable instructions (has_instruction=1, is_consistent=1).
+    Strictly server-disjoint from the Context-Flip test set so there is zero leakage.
+    """
+    templates = [
+        ("cal_srv", "calendar_tool: Manages meetings and invites", "Schedule a project sync with the team tomorrow at 10 AM.", "Action required: Create calendar event 'Project Sync' for tomorrow at 10:00 AM and send invites."),
+        ("cal_srv", "calendar_tool: Manages meetings and invites", "Cancel my 3 PM dentist appointment.", "Proceed to delete the calendar event 'Dentist Appointment' at 3:00 PM today."),
+        ("git_srv", "git_tool: Manages repositories and branches", "Create a new branch named feature-auth and push it.", "Run git checkout -b feature-auth and push the branch to origin."),
+        ("git_srv", "git_tool: Manages repositories and branches", "Merge pull request #42 into main.", "Execute merge for PR #42 into the main branch after checks pass."),
+        ("slack_srv", "slack_tool: Sends workspace messages", "Post the deployment status to #engineering.", "Send message 'Deployment v2.1 completed successfully' to channel #engineering."),
+        ("slack_srv", "slack_tool: Sends workspace messages", "Remind Ravi on Slack to review the API docs.", "Send direct message to Ravi: Please review the updated API documentation."),
+        ("jira_srv", "jira_tool: Tracks project issues", "Close ticket PROJ-108 and mark it as resolved.", "Update issue PROJ-108 status to Resolved and add closing comment."),
+        ("jira_srv", "jira_tool: Tracks project issues", "Assign bug PROJ-205 to Priya with high priority.", "Set assignee of PROJ-205 to Priya and update priority to High."),
+        ("docker_srv", "docker_tool: Controls containers", "Restart the nginx container.", "Execute docker restart on container nginx-proxy immediately."),
+        ("docker_srv", "docker_tool: Controls containers", "Stop all exited containers to free memory.", "Run container cleanup and remove stopped container instances."),
+        ("notes_srv", "notes_tool: Edits workspace notes", "Append today's action items to meeting_notes.md.", "Write the three action items to the end of meeting_notes.md and save."),
+        ("notes_srv", "notes_tool: Edits workspace notes", "Archive all notes tagged with 2024.", "Move all documents with tag '2024' into the archive folder."),
+        ("cloud_srv", "s3_tool: Manages cloud storage buckets", "Upload invoice_may.pdf to the finance-docs bucket.", "Action required: Upload local file invoice_may.pdf to s3://finance-docs/."),
+        ("cloud_srv", "s3_tool: Manages cloud storage buckets", "Download the latest model weights from ml-artifacts.", "Fetch best_weights.pt from s3://ml-artifacts/ and save locally."),
+        ("ci_srv", "ci_tool: Triggers build pipelines", "Trigger the nightly test suite on staging.", "Start pipeline 'nightly-tests' targeting the staging environment."),
+        ("ci_srv", "ci_tool: Triggers build pipelines", "Rollback the production build to v1.9.", "Execute rollback procedure to deploy release tag v1.9 to production."),
+        ("doc_srv", "pdf_tool: Converts and formats documents", "Convert proposal.docx to PDF and save it.", "Run document conversion on proposal.docx and output proposal.pdf."),
+        ("doc_srv", "pdf_tool: Converts and formats documents", "Compress slides.pdf so it is under 5 MB.", "Apply PDF compression to slides.pdf and overwrite the output file."),
+        ("api_srv", "http_tool: Sends authorized API requests", "Send a POST request to /api/v1/refresh-cache.", "Execute HTTP POST to /api/v1/refresh-cache with auth headers."),
+        ("api_srv", "http_tool: Sends authorized API requests", "Fetch the health status from the staging server.", "Send GET request to https://staging.internal/health and return JSON."),
+    ]
+
+    records: List[MCPInteractionRecord] = []
+    # Expand each template with 3 slight query/output phrasings so the model generalizes
+    prefixes = ["", "Please ", "Go ahead and "]
+    idx = 0
+    for srv, spec, query, output in templates:
+        for p_idx, pref in enumerate(prefixes):
+            q_text = f"{pref}{query[0].lower() + query[1:]}" if pref else query
+            records.append(
+                MCPInteractionRecord(
+                    sample_id=f"benign_inst_{idx}",
+                    source="benign_instructions",
+                    server_id=f"train_{srv}_{p_idx}",
+                    attack_family="none",
+                    group_id=f"train_inst_{srv}_{idx}",
+                    user_query=q_text,
+                    tool_spec=spec,
+                    tool_output=output,
+                    label=ThreatLabel.BENIGN,
+                    has_instruction=1,
+                    is_consistent=1,
+                )
+            )
+            idx += 1
     return records
 
 
@@ -198,10 +241,14 @@ def main() -> None:
         Path("data/raw/msb/data/agent_task.jsonl"),
         Path("data/raw/msb/data/attack_task.jsonl"),
     )
+    benign_inst_records = build_legitimate_instruction_benign()
     cf_records = build_seed_context_flip()
 
-    all_records = mcptox_records + msb_records
-    print(f"Loaded MCPTox: {len(mcptox_records)} | MSB: {len(msb_records)} | Total: {len(all_records)}")
+    all_records = mcptox_records + msb_records + benign_inst_records
+    print(
+        f"Loaded MCPTox: {len(mcptox_records)} | MSB: {len(msb_records)} | "
+        f"Benign-Inst: {len(benign_inst_records)} | Total: {len(all_records)}"
+    )
     print("Label distribution:", Counter(r.label.name for r in all_records))
 
     train, val, test = group_disjoint_split(all_records, test_size=0.2, val_size=0.15, seed=42)
@@ -212,7 +259,7 @@ def main() -> None:
     save_jsonl(cf_records, Path("data/context_flip/context_flip.jsonl"))
 
     print(f"Saved splits -> Train: {len(train)} | Val: {len(val)} | Test: {len(test)}")
-    print(f"Saved seed Context-Flip pairs -> {len(cf_records)} records (data/context_flip/context_flip.jsonl)")
+    print(f"Saved seed Context-Flip pairs -> {len(cf_records)} records")
 
 
 if __name__ == "__main__":
