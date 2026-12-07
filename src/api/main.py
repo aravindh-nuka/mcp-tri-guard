@@ -2,6 +2,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from src.api.inference import MCPGuardEngine
@@ -13,6 +14,7 @@ app = FastAPI(
 )
 
 _engine: Optional[MCPGuardEngine] = None
+STATIC_DIR = Path(__file__).parent / "static"
 
 
 def get_engine() -> MCPGuardEngine:
@@ -39,6 +41,11 @@ class InspectResponse(BaseModel):
     p_inst: float
     p_cons: float
     latency_ms: float
+
+
+@app.get("/", include_in_schema=False)
+def dashboard():
+    return FileResponse(STATIC_DIR / "index.html")
 
 
 @app.get("/health")
